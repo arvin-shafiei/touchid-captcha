@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anonymous Touch ID / WebAuthn Test</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --panel: #fffdf8;
+      --ink: #1f2a2e;
+      --muted: #586468;
+      --accent: #007a65;
+      --warn: #8a5a00;
+      --border: #d8d3c7;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+      color: var(--ink);
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 10% 20%, #fff7df 0%, transparent 30%),
+        radial-gradient(circle at 90% 80%, #dff4ec 0%, transparent 35%),
+        var(--bg);
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+
+    .card {
+      width: min(760px, 100%);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 16px 40px rgba(25, 40, 33, 0.08);
+      padding: 24px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-family: "Space Grotesk", "IBM Plex Sans", sans-serif;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+
+    p { margin: 8px 0; color: var(--muted); }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 18px 0;
+      align-items: center;
+    }
+
+    input {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--ink);
+      padding: 10px 12px;
+      border-radius: 10px;
+      min-width: 260px;
+      font-size: .9rem;
+    }
+
+    button {
+      border: 1px solid var(--ink);
+      background: #fff;
+      color: var(--ink);
+      padding: 10px 14px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: 600;
+      transition: transform .12s ease, background .12s ease;
+    }
+
+    button:hover { transform: translateY(-1px); }
+    button:active { transform: translateY(0); }
+
+    .primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: .82rem;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #eef7f3;
+      color: #075648;
+      margin-bottom: 8px;
+    }
+
+    .warning {
+      margin-top: 6px;
+      padding: 10px;
+      border: 1px solid #e8d8b0;
+      border-radius: 10px;
+      background: #fff8e5;
+      color: var(--warn);
+      font-size: .92rem;
+    }
+
+    pre {
+      margin: 0;
+      margin-top: 12px;
+      background: #1e2428;
+      color: #d8f8e9;
+      border-radius: 10px;
+      padding: 14px;
+      overflow: auto;
+      max-height: 360px;
+      font-size: .83rem;
+    }
+  </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@600&display=swap" rel="stylesheet">
+</head>
+<body>
+  <main class="card">
+    <span class="badge">Anonymous Human Verification Demo</span>
+    <h1>Touch ID / WebAuthn test page</h1>
+    <p>One button only: first click sets up anonymous device credential, next clicks verify human.</p>
+    <div class="warning">No email/name/biometric data is sent. Demo still checks only challenge + origin + operation type.</div>
+
+    <div class="row">
+      <input id="apiBase" placeholder="API base (optional) e.g. http://localhost:8080" />
+      <button class="primary" id="verifyBtn">Verify Human (Touch ID)</button>
+      <button id="actionBtn">Call Protected Action</button>
+    </div>
+
+    <pre id="out">Ready.</pre>
+  </main>
+
+  <script>
+    const out = document.getElementById("out");
+    const apiBaseInput = document.getElementById("apiBase");
+    const params = new URLSearchParams(location.search);
+    const queryApi = params.get("api");
+    if (queryApi) apiBaseInput.value = queryApi;
+
+    let sessionId = localStorage.getItem("anonWebauthnSessionId") || "";
+    let humanToken = localStorage.getItem("anonWebauthnHumanToken") || "";
+
+    function isIPv4Host(host) {
+      return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+    }
+
+    function assertWebAuthnHostRules() {
+      const host = location.hostname;
+      if (!window.isSecureContext) {
+        throw new Error("WebAuthn requires a secure context. Use https, or localhost over http.");
+      }
+      if (isIPv4Host(host)) {
+        throw new Error("WebAuthn failed because this page is on an IP host. Open frontend with localhost (not 127.0.0.1 or LAN IP), e.g. http://localhost:5500.");
+      }
+    }
+
+    function api(path) {
+      const base = apiBaseInput.value.trim();
+      return base ? `${base}${path}` : path;
+    }
+
+    function log(obj) {
+      out.textContent = typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);
+    }
+
+    function b64urlToBuf(s) {
+      const pad = "=".repeat((4 - (s.length % 4)) % 4);
+      const b64 = (s + pad).replace(/-/g, "+").replace(/_/g, "/");
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return bytes.buffer;
+    }
+
+    function bufToB64url(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    }
+
+    function serializeCredential(cred) {
+      return {
+        id: cred.id,
+        rawId: bufToB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+          attestationObject: cred.response.attestationObject ? bufToB64url(cred.response.attestationObject) : undefined,
+          authenticatorData: cred.response.authenticatorData ? bufToB64url(cred.response.authenticatorData) : undefined,
+          signature: cred.response.signature ? bufToB64url(cred.response.signature) : undefined,
+          userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : undefined,
+        },
+      };
+    }
+
+    async function callAPI(path, payload) {
+      const headers = { "Content-Type": "application/json" };
+      if (sessionId) headers["X-Session-ID"] = sessionId;
+      if (humanToken) headers["X-Human-Token"] = humanToken;
+
+      const res = await fetch(api(path), {
+        method: "POST",
+        mode: "cors",
+        headers,
+        body: JSON.stringify(payload || {}),
+      });
+
+      const text = await res.text();
+      let body;
+      try { body = JSON.parse(text); } catch { body = { raw: text }; }
+
+      if (body && body.sessionId) {
+        sessionId = body.sessionId;
+        localStorage.setItem("anonWebauthnSessionId", sessionId);
+      }
+
+      if (!res.ok) {
+        throw new Error(`${res.status} ${res.statusText}: ${JSON.stringify(body)}`);
+      }
+      return body;
+    }
+
+    async function verifyHuman() {
+      if (!window.PublicKeyCredential) {
+        throw new Error("WebAuthn is not supported in this browser.");
+      }
+      assertWebAuthnHostRules();
+
+      const begin = await callAPI("/api/human/begin", {});
+
+      if (begin.mode === "register") {
+        const options = begin.creationOptions;
+        options.challenge = b64urlToBuf(options.challenge);
+        options.user.id = b64urlToBuf(options.user.id);
+
+        const credential = await navigator.credentials.create({ publicKey: options });
+        const payload = serializeCredential(credential);
+        const result = await callAPI("/api/human/finish", { mode: "create", credential: payload });
+        humanToken = result.humanToken || "";
+        if (!humanToken) {
+          throw new Error("Backend did not return humanToken. Restart Go server with latest main.go.");
+        }
+        localStorage.setItem("anonWebauthnHumanToken", humanToken);
+
+        log({
+          step: "auto-register",
+          result,
+          credentialPreview: {
+            id: payload.id,
+            type: payload.type,
+            hasClientDataJSON: Boolean(payload.response.clientDataJSON),
+          },
+        });
+        return;
+      }
+
+      if (begin.mode !== "verify") {
+        throw new Error(`Unknown mode from server: ${begin.mode}`);
+      }
+
+      const options = begin.requestOptions;
+      options.challenge = b64urlToBuf(options.challenge);
+      options.allowCredentials = options.allowCredentials.map((c) => ({ ...c, id: b64urlToBuf(c.id) }));
+
+      const assertion = await navigator.credentials.get({ publicKey: options });
+      const payload = serializeCredential(assertion);
+      const result = await callAPI("/api/human/finish", { mode: "get", credential: payload });
+      humanToken = result.humanToken || "";
+      if (!humanToken) {
+        throw new Error("Backend did not return humanToken. Restart Go server with latest main.go.");
+      }
+      localStorage.setItem("anonWebauthnHumanToken", humanToken);
+
+      log({
+        step: "verify",
+        result,
+        assertionPreview: {
+          id: payload.id,
+          hasAuthenticatorData: Boolean(payload.response.authenticatorData),
+          hasSignature: Boolean(payload.response.signature),
+        },
+      });
+    }
+
+    async function callProtectedAction() {
+      if (!humanToken) {
+        throw new Error("No human token yet. Click Verify Human first.");
+      }
+      const result = await callAPI("/api/protected/demo", { action: "submit" });
+      humanToken = "";
+      localStorage.removeItem("anonWebauthnHumanToken");
+      log({
+        step: "protected-action",
+        result,
+        note: "Token consumed. Verify again for the next protected action.",
+      });
+    }
+
+    document.getElementById("verifyBtn").addEventListener("click", async () => {
+      try { await verifyHuman(); }
+      catch (err) { log(String(err)); }
+    });
+
+    document.getElementById("actionBtn").addEventListener("click", async () => {
+      try { await callProtectedAction(); }
+      catch (err) { log(String(err)); }
+    });
+  </script>
+</body>
+</html>
